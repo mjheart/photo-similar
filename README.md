@@ -1,12 +1,12 @@
 # Photo Similar
 
-A small macOS app that finds look-alike photos in your System Photo Library and deletes the ones you choose. It runs in the background and is used through a web page at `http://127.0.0.1:8765`.
+A small macOS app that finds look-alike photos in your System Photo Library and deletes the ones you choose.
 
 Similarity is computed on your Mac with Apple's Vision framework (image feature prints), using the Neural Engine when available.
 
 ## Requirements
 
-- macOS 14 or later
+- A Mac with Apple silicon, running macOS 14 or later
 - Xcode or the Command Line Tools (`xcode-select --install`)
 
 ## Run
@@ -15,19 +15,17 @@ Similarity is computed on your Mac with Apple's Vision framework (image feature 
 ./run.sh
 ```
 
-The script builds `build/PhotoSimilar.app` if the sources changed, launches it and opens the page. Allow full access when macOS asks for Photos permission.
+The script builds `build/PhotoSimilar.app` if the sources changed and launches it. Allow full access when macOS asks for Photos permission.
 
-To stop the app:
-
-```sh
-pkill -x PhotoSimilar
-```
+Closing the window quits the app.
 
 ## Use
 
 - **Library**: browse photos, newest first. Click one to find photos similar to it.
 - **Duplicates**: groups of similar photos taken on the same day.
 - **Match threshold**: how far apart two photos may be and still count as alike. Lower is stricter.
+- **File format and size**: shown under each photo. Hover over it, or open the side-by-side view, for the pixel dimensions. A larger file is not always the better one: a PNG screenshot can outweigh the HEIC original.
+- **Side-by-side view**: the reference is on the left. The strip below shows the other photos, faded if not in the group; click one or use the arrow keys to show it on the right.
 - **Keep only this**: deletes the rest of the group. The kept photo is added to the deleted photos' albums, and becomes a favorite if any of them was one. Shared albums are left alone.
 - **Rescan library**: picks up photos added, changed or removed since launch.
 
@@ -39,24 +37,25 @@ Every deletion asks for confirmation in a macOS dialog. Deleted photos go to **R
 
 ## Privacy
 
-- The server listens on `127.0.0.1` only and no photo data is sent to any service. macOS may download originals from iCloud Photos to analyze or display them.
-- There is no login: while the app is running, other software on your Mac can reach it.
+No photo data is sent to any service. macOS may download originals from iCloud Photos to analyze or display them.
 
 ## Files it writes
 
 | Path | Contents |
 | --- | --- |
 | `~/Library/Application Support/PhotoSimilar/features-r2.bin` | Cached feature prints |
-| `~/Library/Logs/PhotoSimilar.log` | App log |
+| `~/Library/Logs/PhotoSimilar.log` | App log, including each deletion and its outcome |
 
 ## Layout
 
 | Path | Contents |
 | --- | --- |
-| `Sources/main.swift` | App startup and Photos library access |
+| `Sources/App.swift` | App entry point and log |
+| `Sources/Views.swift` | SwiftUI interface |
+| `Sources/Model.swift` | App state: searching, deleting and rescanning |
+| `Sources/Library.swift` | Photos library access |
+| `Sources/Images.swift` | Image loading and caching |
 | `Sources/Index.swift` | Feature prints, cache, grouping and indexing |
-| `Sources/Web.swift` | Local HTTP server and API |
-| `web/index.html` | Web interface |
 | `Info.plist` | App bundle metadata |
 | `run.sh` | Build and launch |
 

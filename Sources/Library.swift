@@ -1,5 +1,5 @@
-import AppKit
 import Photos
+import UniformTypeIdentifiers
 
 /// The System Photo Library.
 final class PhotoKitLibrary: Library {
@@ -38,10 +38,22 @@ final class PhotoKitLibrary: Library {
         return result
     }
 
+    func file(_ id: String) -> PhotoFile? {
+        guard let asset = lock.withLock({ assets[id] }) else { return nil }
+        let resources = PHAssetResource.assetResources(for: asset)
+        // An edited photo has both; the full-size one is what Photos shows.
+        let shown = resources.first { $0.type == .fullSizePhoto } ?? resources.first { $0.type == .photo }
+        return PhotoFile(
+            width: asset.pixelWidth, height: asset.pixelHeight,
+            format: shown.flatMap { UTType($0.uniformTypeIdentifier)?.preferredFilenameExtension?.uppercased() },
+            // PhotoKit has no public property for this, and reading the data could mean a download.
+            bytes: shown?.value(forKey: "fileSize") as? Int64)
+    }
+
     func delete(_ ids: [String], keeping keeper: String?) throws -> Deletion {
         let doomed = current(ids)
         guard doomed.count == ids.count else {
-            throw DeleteError.refused("Some of these photos no longer exist. Restart the app to rescan.")
+            throw DeleteError.refused("Some of these photos no longer exist. Rescan the library.")
         }
         guard doomed.allSatisfy({ $0.canPerform(.delete) }) else {
             throw DeleteError.refused("macOS does not allow deleting some of these photos.")
@@ -52,7 +64,7 @@ final class PhotoKitLibrary: Library {
         var makeFavorite = false
         if let keeper {
             guard let asset = current([keeper]).first else {
-                throw DeleteError.refused("The photo to keep no longer exists. Restart the app to rescan.")
+                throw DeleteError.refused("The photo to keep no longer exists. Rescan the library.")
             }
             kept = asset
             var seen = Set(albums(containing: asset).map(\.localIdentifier))
@@ -62,8 +74,6 @@ final class PhotoKitLibrary: Library {
             makeFavorite = !asset.isFavorite && asset.canPerform(.properties) && doomed.contains(where: \.isFavorite)
         }
 
-        // Brings the macOS confirmation dialog in front of the browser.
-        DispatchQueue.main.sync { NSApp.activate(ignoringOtherApps: true) }
         do {
             try PHPhotoLibrary.shared().performChangesAndWait {
                 if let kept {
@@ -103,41 +113,3 @@ final class PhotoKitLibrary: Library {
         return found
     }
 }
-
-let port: UInt16 = 8765
-setvbuf(stdout, nil, _IOLBF, 0)
-
-let application = NSApplication.shared
-application.setActivationPolicy(.accessory)
-
-var server: Server?
-let activity = ProcessInfo.processInfo.beginActivity(options: .userInitiated, reason: "Indexing and serving photos")
-
-print("Waiting for Photos access")
-PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in
-    guard status == .authorized || status == .limited else {
-        print("Photos access denied. Enable it in System Settings > Privacy & Security > Photos.")
-        exit(1)
-    }
-    do {
-        let library = PhotoKitLibrary()
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        let store = try FeatureStore(url: support.appendingPathComponent("PhotoSimilar/features-r2.bin"))
-        let indexer = Indexer(library: library, store: store)
-        guard let url = Bundle.main.url(forResource: "index", withExtension: "html") else {
-            throw CocoaError(.fileNoSuchFile)
-        }
-        let photos = library.scan()
-        let routes = Routes(library: library, photos: photos, store: store, indexer: indexer,
-                            page: try Data(contentsOf: url), port: port)
-        server = try Server(port: port, routes: routes)
-        server?.start()
-        print("Serving http://127.0.0.1:\(port) (Neural Engine: \(try FeaturePrinter().usesNeuralEngine))")
-        indexer.start(photos)
-    } catch {
-        print("Startup failed: \(error)")
-        exit(1)
-    }
-}
-
-application.run()

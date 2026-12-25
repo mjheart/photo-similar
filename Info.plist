@@ -3,19 +3,19 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleIdentifier</key>
-    <string>local.photosimilar</string>
+    <string>io.github.mjheart.photosimilar</string>
     <key>CFBundleName</key>
     <string>PhotoSimilar</string>
     <key>CFBundleExecutable</key>
     <string>PhotoSimilar</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.0.0</string>
     <key>CFBundleVersion</key>
     <string>1</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
-    <key>LSUIElement</key>
-    <true/>
     <key>NSPhotoLibraryUsageDescription</key>
     <string>PhotoSimilar finds photos that look alike and deletes the ones you choose.</string>
 </dict>

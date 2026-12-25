@@ -5,11 +5,21 @@ import Vision
 /// Element count of a revision 2 Vision feature print.
 let featureDimensions = 768
 
-struct Photo {
+struct Photo: Identifiable, Equatable {
     let id: String
     let taken: Date?
     let modified: Date?
     var favorite = false
+}
+
+/// What the version of a photo shown in Photos is like on disk.
+struct PhotoFile {
+    let width: Int
+    let height: Int
+    /// Such as HEIC or PNG.
+    let format: String?
+    /// Nil if Photos does not say.
+    let bytes: Int64?
 }
 
 struct Deletion {
@@ -28,6 +38,8 @@ protocol Library: AnyObject {
     func scan() -> [Photo]
     /// Upright image whose longer side is about `maxSide` pixels.
     func image(_ id: String, maxSide: Int) -> CGImage?
+    /// The file of a listed photo, described without reading or downloading it.
+    func file(_ id: String) -> PhotoFile?
     /// Moves photos to Recently Deleted, all or none. `keeper` first inherits their albums and
     /// favorite status.
     func delete(_ ids: [String], keeping keeper: String?) throws -> Deletion
@@ -201,7 +213,7 @@ final class FeatureStore {
 }
 
 final class Indexer {
-    struct Status: Codable {
+    struct Status {
         var total = 0
         var indexed = 0
         var failed = 0
