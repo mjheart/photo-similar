@@ -1,0 +1,23 @@
+# Build output (run.sh)
+build/
+.build/
+
+# macOS
+.DS_Store
+._*
+
+# Xcode
+xcuserdata/
+DerivedData/
+*.xcuserstate
+
+# Editors
+.vscode/
+.idea/
+*.swp
+
+# Local logs, secrets and the feature cache, should any be copied into the project
+*.log
+.env
+.env.*
+features*.bin

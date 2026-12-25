@@ -1,0 +1,493 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="token" content="__TOKEN__">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Photo Similar</title>
+<style>
+  :root { color-scheme: light dark; font: 14px system-ui; }
+  body { margin: 0; }
+  header { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; gap: 16px; align-items: center;
+           padding: 10px 16px; background: Canvas; border-bottom: 1px solid #8884; }
+  main { padding: 16px; }
+  .grid { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); }
+  nav button { border: 0; background: none; font: inherit; padding: 4px 10px; border-radius: 6px; cursor: pointer; }
+  nav button[aria-current="page"] { background: #8883; font-weight: 600; }
+  .group { margin-bottom: 24px; padding-bottom: 16px; border-bottom: 1px solid #8884; }
+  .group .bar { margin-bottom: 8px; }
+  figure { margin: 0; }
+  figure img.clickable { cursor: pointer; }
+  .actions { display: flex; justify-content: space-between; align-items: center; gap: 4px; font-size: 12px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; }
+  #notice { font-weight: 600; }
+  .photo { position: relative; aspect-ratio: 1; container-type: size; }
+  /* The image is letterboxed by object-fit, so offset the heart to the corner of the picture itself.
+     --ratio is the picture's width / height. */
+  .heart { display: none; position: absolute; pointer-events: none; font-size: 20px; line-height: 1;
+           filter: drop-shadow(0 0 2px #000a);
+           top: calc(max(0px, (100cqh - 100cqw / var(--ratio, 1)) / 2) + 6px);
+           right: calc(max(0px, (100cqw - 100cqh * var(--ratio, 1)) / 2) + 6px); }
+  figure.favorite .heart { display: block; }
+  figure.reference img { outline: 4px solid Highlight; outline-offset: -4px; }
+  figure.reference figcaption { font-weight: 700; opacity: 1; }
+  figure img { width: 100%; height: 100%; object-fit: contain; background: #8882; border-radius: 6px; display: block; }
+  figcaption { font-size: 12px; opacity: .7; padding: 2px; }
+  dialog { width: 94vw; max-width: none; }
+  .pair { display: flex; gap: 12px; margin-bottom: 8px; }
+  .pair figure { flex: 1; min-width: 0; }
+  .pair .photo { height: 75vh; aspect-ratio: auto; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <strong>Photo Similar</strong>
+  <nav>
+    <button id="tab-library" aria-current="page">Library</button>
+    <button id="tab-days">Duplicates</button>
+  </nav>
+  <span id="status"></span>
+  <button id="rescan" disabled>Rescan library</button>
+  <label id="jump">Show from <input type="date" id="before"></label>
+  <button id="back" hidden>Back</button>
+  <label id="match" hidden>Match threshold <input type="range" id="threshold" min="0" max="1.4" step="0.01" value="0.5"> <output id="value"></output></label>
+  <label id="within" hidden>Taken within
+      <select id="minutes">
+        <option value="">any time</option>
+        <option value="1">1 minute</option>
+        <option value="10">10 minutes</option>
+        <option value="60">1 hour</option>
+        <option value="1440">1 day</option>
+      </select>
+  </label>
+  <span id="notice" role="status"></span>
+</header>
+<main>
+  <section id="library">
+    <div class="grid" id="photos"></div>
+    <p><button id="more" hidden>Load more</button></p>
+  </section>
+  <section id="days" hidden>
+    <h3 id="found"></h3>
+    <div id="daylist"></div>
+    <p><button id="moredays" hidden>Load more</button></p>
+  </section>
+  <section id="similar" hidden>
+    <div class="bar"><h3 id="summary"></h3><button id="delete">Delete all</button></div>
+    <div class="grid" id="ingroup"></div>
+    <h3 id="rest"></h3>
+    <div class="grid" id="outgroup"></div>
+  </section>
+</main>
+<dialog id="compare">
+  <div class="pair" id="pair"></div>
+  <button id="search">Find photos similar to the right one</button>
+  <button id="close">Close</button>
+</dialog>
+<script>
+const $ = id => document.getElementById(id);
+const thumb = (id, size) => `/thumb?id=${encodeURIComponent(id)}&size=${size}`;
+const when = t => t == null ? "no date" : new Date(t * 1000).toLocaleString();
+const token = document.querySelector('meta[name="token"]').content;
+
+let offset = 0, generation = 0, loading = false;
+let seed = null, matches = [], request = 0, compared = null;
+let tab = "library"; // the list shown, or returned to from a search
+const scrolls = { library: 0, days: 0 };
+// The Duplicates tab: days of groups, null until loaded or when out of date.
+let days = null, daysQuery = "", daysRequest = 0, rendered = 0, partial = false;
+const skipped = new Set(); // photo ids unchecked on the Duplicates tab
+let shownGroups = []; // rendered groups, each {photos, element, update}
+let searched = false, deleting = false;
+let tiles = []; // the reference photo's card, then the matches' cards, closest first
+const overrides = new Map(); // photo id -> in the group, as set by its checkbox
+
+function card(photo, size, caption, onclick) {
+  const figure = document.createElement("figure");
+  figure.dataset.id = photo.id;
+  const img = document.createElement("img");
+  img.loading = "lazy";
+  img.src = thumb(photo.id, size);
+  img.alt = when(photo.taken);
+  img.onload = () => frame.style.setProperty("--ratio", img.naturalWidth / img.naturalHeight);
+  const heart = Object.assign(document.createElement("span"), { className: "heart", textContent: "❤️" });
+  heart.setAttribute("role", "img");
+  heart.setAttribute("aria-label", "Favorite");
+  const frame = Object.assign(document.createElement("div"), { className: "photo" });
+  frame.append(img, heart);
+  figure.classList.toggle("favorite", !!photo.favorite);
+  const text = document.createElement("figcaption");
+  text.textContent = caption;
+  figure.append(frame, text);
+  if (onclick) {
+    img.onclick = onclick;
+    img.className = "clickable";
+  }
+  return figure;
+}
+
+// The group is what the delete buttons act on: the selected photo and the matches
+// within the threshold, unless a checkbox says otherwise.
+function group() {
+  const limit = Number($("threshold").value);
+  return [seed, ...matches].filter(p => overrides.get(p.id) ?? (p.distance === undefined || p.distance <= limit));
+}
+
+// A card that can be added to or taken out of its group, or kept as its only survivor.
+function tile(photo, caption, onclick, onToggle, onKeep) {
+  const figure = card(photo, 320, caption, onclick);
+  const actions = Object.assign(document.createElement("div"), { className: "actions" });
+  const label = document.createElement("label");
+  const check = Object.assign(document.createElement("input"), { type: "checkbox" });
+  check.onchange = () => { onToggle(check.checked); refresh(); };
+  label.append(check, " In group");
+  const keep = Object.assign(document.createElement("button"), { textContent: "Keep only this" });
+  keep.onclick = onKeep;
+  actions.append(label, keep);
+  figure.append(actions);
+  return figure;
+}
+
+async function getJSON(url) {
+  const response = await fetch(url);
+  if (!response.ok) throw response.status;
+  return response.json();
+}
+
+async function loadPhotos(reset) {
+  if (reset) { generation++; offset = 0; $("photos").replaceChildren(); $("more").hidden = true; }
+  else if (loading) return;
+  const current = generation;
+  loading = true;
+  try {
+    const page = await getJSON(`/api/photos?offset=${offset}&before=${$("before").value}`);
+    if (current !== generation) return;
+    offset += page.photos.length;
+    $("photos").append(...page.photos.map(p => card(p, 320, when(p.taken), () => find(p))));
+    $("more").hidden = offset >= page.total;
+  } finally {
+    if (current === generation) loading = false;
+  }
+}
+
+// view is "library", "days" or "similar" (the search results).
+function show(view) {
+  $("library").hidden = view !== "library";
+  $("days").hidden = view !== "days";
+  $("similar").hidden = $("back").hidden = $("within").hidden = view !== "similar";
+  $("jump").hidden = view === "similar";
+  $("match").hidden = view === "library";
+  for (const name of ["library", "days"]) {
+    if (name === tab) $(`tab-${name}`).setAttribute("aria-current", "page");
+    else $(`tab-${name}`).removeAttribute("aria-current");
+  }
+}
+
+function openTab(name) {
+  if ($("similar").hidden) scrolls[tab] = window.scrollY;
+  request++;
+  tab = name;
+  show(tab);
+  if (tab === "days") loadDays();
+  window.scrollTo(0, scrolls[tab]);
+}
+
+const query = () => `threshold=${$("threshold").value}&before=${$("before").value}`;
+
+// Fetches the groups, unless those on the page already answer the current settings.
+async function loadDays() {
+  const wanted = query();
+  if (days && daysQuery === wanted) return;
+  const current = ++daysRequest;
+  days = null;
+  daysQuery = wanted;
+  rendered = 0;
+  shownGroups = [];
+  $("daylist").replaceChildren();
+  $("moredays").hidden = true;
+  $("found").textContent = "Searching…";
+  try {
+    const result = await getJSON(`/api/duplicates?${wanted}`);
+    if (current !== daysRequest) return;
+    days = result.days.map(groups => ({ groups: groups.map(photos => ({ photos })) }));
+    renderDays();
+    summarise();
+  } catch (status) {
+    if (current === daysRequest) $("found").textContent = `Search failed (${status}).`;
+  }
+}
+
+function summarise() {
+  const count = days.reduce((sum, day) => sum + day.groups.length, 0);
+  $("found").textContent = (count
+    ? `${count} groups on ${days.length} days`
+    : "No groups of similar photos at this threshold")
+    + (partial ? " (still indexing; more may appear)" : "");
+}
+
+// Appends the next days to the page, keeping long libraries responsive.
+function renderDays() {
+  for (const day of days.slice(rendered, rendered + 20)) {
+    day.element = document.createElement("section");
+    const heading = document.createElement("h2");
+    heading.textContent = new Date(day.groups[0].photos[0].taken * 1000)
+      .toLocaleDateString(undefined, { dateStyle: "full" });
+    day.element.append(heading, ...day.groups.map(renderGroup));
+    $("daylist").append(day.element);
+    rendered++;
+  }
+  $("moredays").hidden = rendered >= days.length;
+  refresh();
+}
+
+function renderGroup(entry) {
+  const { photos } = entry;
+  const element = Object.assign(document.createElement("div"), { className: "group" });
+  const title = document.createElement("strong");
+  title.textContent = `${photos.length} similar photos`;
+  const all = document.createElement("button");
+  const selected = () => photos.filter(p => !skipped.has(p.id));
+  all.onclick = () => remove(selected());
+  const bar = Object.assign(document.createElement("div"), { className: "bar" });
+  bar.append(title, all);
+  const figures = photos.map((photo, i) => tile(photo, when(photo.taken),
+    () => compare(photos[i ? 0 : 1], photo),
+    checked => checked ? skipped.delete(photo.id) : skipped.add(photo.id),
+    () => remove(selected().filter(p => p.id !== photo.id), photo)));
+  const grid = Object.assign(document.createElement("div"), { className: "grid" });
+  grid.append(...figures);
+  element.append(bar, grid);
+  entry.element = element;
+  entry.update = () => {
+    const count = selected().length;
+    figures.forEach((figure, i) => {
+      const inside = !skipped.has(photos[i].id);
+      figure.querySelector("input").checked = inside;
+      figure.querySelector("button").disabled = deleting || !inside || count < 2;
+    });
+    all.textContent = `Delete all ${count}`;
+    all.disabled = deleting || !count;
+  };
+  shownGroups.push(entry);
+  return element;
+}
+
+// Takes deleted photos out of the groups. A group left with one photo is no longer a group.
+function prune(gone, keeper, keeperIsFavorite) {
+  if (!days) {
+    daysRequest++; // an answer still on its way may list deleted photos
+    if (!$("days").hidden) loadDays();
+    return;
+  }
+  for (const day of days) {
+    day.groups = day.groups.filter(entry => {
+      const left = entry.photos.filter(p => !gone.has(p.id));
+      const kept = left.find(p => p.id === keeper?.id);
+      if (left.length === entry.photos.length && !kept) return true;
+      if (kept) kept.favorite = keeperIsFavorite;
+      entry.photos = left;
+      if (entry.element) {
+        shownGroups.splice(shownGroups.indexOf(entry), 1);
+        if (left.length > 1) {
+          const old = entry.element;
+          old.replaceWith(renderGroup(entry));
+        } else entry.element.remove();
+      }
+      return left.length > 1;
+    });
+  }
+  days = days.filter((day, i) => {
+    if (day.groups.length) return true;
+    if (day.element) { day.element.remove(); rendered--; }
+    return false;
+  });
+  $("moredays").hidden = rendered >= days.length;
+  summarise();
+}
+
+async function find(photo) {
+  if ($("similar").hidden) scrolls[tab] = window.scrollY;
+  const current = ++request;
+  seed = { id: photo.id, taken: photo.taken, favorite: photo.favorite };
+  matches = [];
+  searched = false;
+  overrides.clear();
+  show("similar");
+  const result = (photo, caption, onclick) => tile(photo, caption, onclick,
+    checked => overrides.set(photo.id, checked),
+    () => remove(group().filter(p => p.id !== photo.id), photo));
+  tiles = [result(seed, `Reference · ${when(seed.taken)}`)];
+  tiles[0].classList.add("reference");
+  $("summary").textContent = "Searching…";
+  refresh();
+  window.scrollTo(0, 0);
+  try {
+    const answer = await getJSON(`/api/similar?id=${encodeURIComponent(photo.id)}&minutes=${$("minutes").value}`);
+    if (current !== request) return;
+    matches = answer.matches;
+    searched = true;
+    seed.favorite = answer.seed.favorite;
+    tiles[0].classList.toggle("favorite", seed.favorite);
+    tiles.push(...matches.map(m =>
+      result(m, `${m.distance.toFixed(2)} · ${when(m.taken)}`, () => compare(seed, m))));
+    refresh();
+  } catch (status) {
+    if (current !== request) return;
+    $("summary").textContent = status === 409
+      ? "This photo is not indexed yet. Try again as indexing progresses."
+      : `Search failed (${status}).`;
+  }
+}
+
+function refresh() {
+  $("value").textContent = Number($("threshold").value).toFixed(2);
+  for (const entry of shownGroups) entry.update();
+  if (!seed) return;
+  const selected = group();
+  const ids = new Set(selected.map(p => p.id));
+  const inGroup = [], outGroup = [];
+  for (const figure of tiles) {
+    const inside = ids.has(figure.dataset.id);
+    figure.querySelector("input").checked = inside;
+    figure.querySelector("button").disabled = deleting || !searched || !inside || selected.length < 2;
+    (inside ? inGroup : outGroup).push(figure);
+  }
+  $("ingroup").replaceChildren(...inGroup);
+  $("outgroup").replaceChildren(...outGroup);
+  $("rest").textContent = searched ? `${outGroup.length} not in group` : "";
+  $("delete").textContent = `Delete all ${selected.length}`;
+  $("delete").disabled = deleting || !searched || !selected.length;
+  const capped = matches.length === 120 && matches.every(m => ids.has(m.id));
+  if (searched) {
+    $("summary").textContent = `${selected.length} in group`
+      + (capped ? " (only the closest 120 matches are listed)" : "");
+  }
+}
+
+async function remove(doomed, keeper) {
+  if (deleting || !doomed.length) return;
+  deleting = true;
+  refresh();
+  $("notice").textContent = "Confirm in the macOS dialog…";
+  try {
+    const response = await fetch("/api/delete", {
+      method: "POST",
+      headers: { "X-Token": token, "Content-Type": "application/json" },
+      body: JSON.stringify({ ids: doomed.map(p => p.id), keep: keeper?.id }),
+    });
+    if (!response.ok) {
+      $("notice").textContent = response.status === 403
+        ? "The app has restarted. Reload the page. Nothing was changed."
+        : await response.text();
+      return;
+    }
+    const result = await response.json();
+    const gone = new Set(result.deleted);
+    for (const figure of [...$("photos").children]) {
+      if (gone.has(figure.dataset.id)) { figure.remove(); offset--; }
+    }
+    if (keeper) {
+      for (const figure of $("photos").children) {
+        if (figure.dataset.id === keeper.id) figure.classList.toggle("favorite", result.keeperIsFavorite);
+      }
+    }
+    $("notice").textContent = result.warning
+      ?? `Deleted ${gone.size}. Recoverable from Recently Deleted in Photos for 30 days.`;
+    prune(gone, keeper, result.keeperIsFavorite);
+    if (!$("similar").hidden) {
+      if (!gone.has(seed.id)) find(seed);
+      else if (keeper) find(keeper);
+      else back();
+    }
+  } catch {
+    $("notice").textContent = "No answer from the app. Check Photos before trying again.";
+  } finally {
+    deleting = false;
+    refresh();
+  }
+}
+
+async function rescan() {
+  $("rescan").disabled = true;
+  $("notice").textContent = "Rescanning…";
+  try {
+    const response = await fetch("/api/rescan", { method: "POST", headers: { "X-Token": token } });
+    if (!response.ok) {
+      $("notice").textContent = response.status === 403 ? "The app has restarted. Reload the page." : await response.text();
+      $("rescan").disabled = false;
+      return;
+    }
+    const { added, removed } = await response.json();
+    $("notice").textContent = added || removed
+      ? `Rescanned: ${added} added, ${removed} removed.`
+      : "Rescanned: no photos added or removed.";
+    if (!$("similar").hidden) back();
+    loadPhotos(true);
+    days = null;
+    await poll(); // so that the groups are labelled partial while new photos are indexed
+    if (tab === "days") loadDays();
+  } catch {
+    $("notice").textContent = "No answer from the app.";
+    $("rescan").disabled = false;
+  }
+}
+
+function back() {
+  openTab(tab);
+}
+
+function compare(left, right) {
+  compared = right;
+  const distance = right.distance === undefined ? "" : `Distance ${right.distance.toFixed(2)} · `;
+  $("pair").replaceChildren(card(left, 1600, `${left === seed ? "Reference · " : ""}${when(left.taken)}`),
+                            card(right, 1600, `${distance}${when(right.taken)}`));
+  $("compare").showModal();
+}
+
+async function poll() {
+  let done = false;
+  try {
+    const s = await getJSON("/api/status");
+    done = s.finished;
+    $("rescan").disabled = !done;
+    $("status").textContent = `${s.indexed} of ${s.total} indexed` + (s.failed ? `, ${s.failed} failed` : "")
+      + (done ? "" : "…");
+  } catch {
+    $("status").textContent = "App is not responding";
+  }
+  if (!done) {
+    partial = true;
+    setTimeout(poll, 2000);
+  } else if (partial) {
+    // Indexing has just finished: fetch the groups again to include the newest photos.
+    partial = false;
+    days = null;
+    if (!$("days").hidden) loadDays();
+  }
+}
+
+$("more").onclick = () => loadPhotos(false);
+new IntersectionObserver(e => { if (e[0].isIntersecting && !$("more").hidden) loadPhotos(false); }, { rootMargin: "600px" })
+  .observe($("more"));
+new IntersectionObserver(e => { if (e[0].isIntersecting && !$("moredays").hidden) renderDays(); }, { rootMargin: "600px" })
+  .observe($("moredays"));
+$("moredays").onclick = renderDays;
+$("tab-library").onclick = () => openTab("library");
+$("tab-days").onclick = () => openTab("days");
+$("before").onchange = () => { loadPhotos(true); if (tab === "days") loadDays(); };
+$("back").onclick = back;
+$("threshold").oninput = () => { overrides.clear(); refresh(); };
+$("threshold").onchange = () => { if (!$("days").hidden) loadDays(); };
+$("delete").onclick = () => remove(group());
+$("rescan").onclick = rescan;
+$("minutes").onchange = () => find(seed);
+$("search").onclick = () => { $("compare").close(); find(compared); };
+$("close").onclick = () => $("compare").close();
+
+refresh();
+loadPhotos(true);
+poll();
+</script>
+</body>
+</html>
