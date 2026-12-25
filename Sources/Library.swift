@@ -58,6 +58,11 @@ final class PhotoKitLibrary: Library {
         guard doomed.allSatisfy({ $0.canPerform(.delete) }) else {
             throw DeleteError.refused("macOS does not allow deleting some of these photos.")
         }
+        // Seen to happen: deleting some frames of a burst also removed others, the keeper among them.
+        guard !splitsBurst(doomed) else {
+            throw DeleteError.refused("Deleting only part of a burst can remove the whole burst. "
+                + "Choose which frames to keep in Photos instead.")
+        }
 
         var kept: PHAsset?
         var newAlbums: [PHAssetCollection] = []
@@ -93,6 +98,18 @@ final class PhotoKitLibrary: Library {
             return Deletion(warning: "The photo you meant to keep was removed too. Restore it from Recently Deleted in Photos.")
         }
         return Deletion(keeperIsFavorite: survivor.isFavorite)
+    }
+
+    /// Whether `doomed` holds some frames of a burst but not all of them.
+    private func splitsBurst(_ doomed: [PHAsset]) -> Bool {
+        let going = Set(doomed.map(\.localIdentifier))
+        let options = PHFetchOptions()
+        options.includeAllBurstAssets = true
+        return Set(doomed.compactMap(\.burstIdentifier)).contains { burst in
+            let frames = PHAsset.fetchAssets(withBurstIdentifier: burst, options: options)
+            return frames.objects(at: IndexSet(integersIn: 0..<frames.count))
+                .contains { !going.contains($0.localIdentifier) }
+        }
     }
 
     /// Fetches afresh, so that deletions and edits made since launch are seen.

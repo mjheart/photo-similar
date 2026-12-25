@@ -27,6 +27,7 @@ Closing the window quits the app.
 - **File format and size**: shown under each photo. Hover over it, or open the side-by-side view, for the pixel dimensions. A larger file is not always the better one: a PNG screenshot can outweigh the HEIC original.
 - **Side-by-side view**: the reference is on the left. The strip below shows the other photos, faded if not in the group; click one or use the arrow keys to show it on the right.
 - **Keep only this**: deletes the rest of the group. The kept photo is added to the deleted photos' albums, and becomes a favorite if any of them was one. Shared albums are left alone.
+- **Bursts**: deleting only some frames of a burst is refused, because it can remove the others too. Delete the whole burst here, or choose frames in Photos.
 - **Rescan library**: picks up photos added, changed or removed since launch.
 
 The first launch indexes the whole library, which takes a while for large ones. Results can be incomplete until it finishes.
